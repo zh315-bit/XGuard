@@ -1,12 +1,75 @@
-# AgentGuard
+# 🛡️ XGuard
 
-A payment guard between AI agents and their wallets (XRPL Testnet). When an agent calls a paid API over x402, the guard
-first fetches the quote and decides, according to policy, **AUTO** (paid automatically from the hot wallet) /
-**HOLD** (human approval + Ledger signature) / **DENY** (refused). Every decision is recorded in an audit log, and every
-transaction the guard signs carries an on-chain Memo. The agent never gets access to private keys.
+**A spending guard for AI agents that pay with crypto.** AI agents can now buy data and APIs on their own. XGuard sits between the agent and its wallet so that small, trusted payments go through automatically, large ones wait for a human to approve on a Ledger hardware wallet, and suspicious ones are blocked. The agent never touches a private key.
 
-**Demo video** (about 100 s): [video/XGuard_intro.mp4](video/XGuard_intro.mp4). It is rendered from `video/index.html`;
-the voices are generated with ElevenLabs by `video/build.py`.
+Built solo in 36 hours for the **AI & Fintech XRPL Hackathon** (Agentic Finance track), October 2026. Runs on the XRP Ledger Testnet.
+
+🎬 **Demo video** (~100 s): [video/XGuard_intro.mp4](video/XGuard_intro.mp4) · 🔗 **[Real testnet transactions](#on-chain-proof)** produced by the demo
+
+![XGuard console: a payment waiting for human approval](docs/images/approvals.png)
+
+## At a glance
+
+| | |
+|---|---|
+| **The problem** | Under the new x402 standard, an AI agent pays for an API when the server answers "402 Payment Required" with a price. That price, the payee address and the data delivered afterwards all come from a stranger. Paying everything automatically lets one bad merchant drain the wallet; approving everything by hand makes the agent pointless. |
+| **What XGuard does** | Checks every quote against a policy before any money moves and decides **AUTO** (pay now from a small hot wallet), **HOLD** (a person approves and signs on a Ledger device) or **DENY** (refuse). Big purchases are held in on-chain escrow and only released once the delivered data passes verification; otherwise the money is refunded. |
+| **Who it's for** | Developers and teams letting AI agents spend money on paid data and APIs. |
+| **Tech** | Python · FastAPI · xrpl-py · x402 · MCP · Strands Agents · Anthropic Claude · React + TypeScript · Ledger Device Management Kit (Speculos) · Quicknode · SQLite |
+| **Team** | Solo project: design, backend, on-chain payment and escrow flows, console and demo video |
+| **Scale** | ~40 backend modules, a React console, 148 automated tests, 13 linked testnet transactions |
+
+## Highlights
+
+- **Policy engine with three outcomes.** Eight rules (allowed networks and assets, payee blacklist, on-chain merchant credentials, per-payment limit, daily budget, hard cap, rate limit, quote-swap detection) turn every quote into AUTO, HOLD or DENY. Repeated requests never pay twice.
+- **Human in the loop, on a hardware wallet.** The treasury can only be spent by a Ledger device (its master key is disabled on-chain; the demo uses Ledger's official Speculos emulator, see [Security boundaries](#security-boundaries)). Approvers see an AI-written risk summary in the console, which explains but can never change the verdict, then confirm the payee and amount on the device screen.
+- **Verify before you pay.** x402 is normally "pay first, hope the data is good". XGuard adds an escrow flow: funds are locked on-chain, the delivery is checked (deterministic rules plus an LLM review), and the escrow is released or refunded automatically.
+- **Catches what bypasses it.** A separate sentinel process watches the wallets live over WebSocket. Any transaction XGuard did not authorize (for example a stolen key used directly) raises a red alert, and one button locks everything and sweeps the hot wallet back to the treasury.
+- **Three-line integration.** Agents use it through a Python SDK or an MCP server that works with Claude Desktop, Strands or any MCP client.
+
+## How it works
+
+```
+ AI agent ──► XGuard ──► probes the paid API, reads the 402 quote
+                │
+                ▼
+         policy engine (policy.yaml)
+        ┌───────┼─────────────────────┐
+       AUTO    HOLD                   DENY
+        │       │                       │
+  hot wallet   console approval        refused, logged,
+  (≤ 20 XRP)   + Ledger signature      nothing paid
+        │       │
+        │       └─ large purchase? ──► on-chain escrow ──► verify delivery ──► release or refund
+        ▼
+  XRPL Testnet: every transaction carries an audit memo; an independent sentinel reconciles them all
+```
+
+## On-chain proof
+
+Every row is a real transaction on the XRPL Testnet explorer.
+
+| Scenario | Transaction |
+|---|---|
+| AUTO: hot wallet pays merchant A (0.01 XRP) with audit memo | [4517D6D5…14CA](https://testnet.xrpl.org/transactions/4517D6D5BD72A0AB0BBADAAEA45A8845BFC1A05B04649BF9C0E08620B81114CA) |
+| AUTO through the Quicknode RPC endpoint | [4495148B…1FC3](https://testnet.xrpl.org/transactions/4495148B0522AE5D0C50BF56266393D5D5CC9998E2C51A1368E3C7B6BCCB1FC3) |
+| HOLD → approved in the console → treasury pays 8 XRP, signed on Ledger (Speculos) | [C5938125…4FC9](https://testnet.xrpl.org/transactions/C5938125CDCC5B8E2EFDD1990E0E330848360DA8FACE2627159FBD5B04864FC9) |
+| Quote swap (payee replaced after evaluation) → DENY | no transaction: nothing was paid |
+| Escrow lock (device-signed EscrowCreate, 6 XRP) | [2713547C…8A20](https://testnet.xrpl.org/transactions/2713547C0444EC38194E8AF77C6D4180B10E22C71A207D40E6C33E07143F8A20) |
+| Verification passed → EscrowFinish (release; memo has the verdict hash) | [3B8DEC03…8E64](https://testnet.xrpl.org/transactions/3B8DEC03D397D417344F16094D36F3C84DDEB67838B202A343B10899D79E8E64) |
+| Escrow lock for a merchant returning garbage | [0F6E6D2D…7D3E](https://testnet.xrpl.org/transactions/0F6E6D2D63A846F21B3F513DD9F917FDC96B2728911B693540516CB3B2937D3E) |
+| Verification failed → EscrowCancel (refund to treasury) | [C9B1220C…1606](https://testnet.xrpl.org/transactions/C9B1220CF2A2E82DAB4B3B59DF0CD639BBE73F16B7960B0C5F8476E188C31606) |
+| Merchant credential issued / accepted | [2F4DCBB4…F837](https://testnet.xrpl.org/transactions/2F4DCBB4FE3228EA69242EF829D312DD9496EBF648B872F448083C270AB5F837) · [15CB5C65…FFFC](https://testnet.xrpl.org/transactions/15CB5C658CB21EE53546EC3802DC039A50DF5125F504DC81DD3C2717D45FFFFC) |
+| Treasury handed to the Ledger device (SetRegularKey), then master key disabled | [20321C99…4ACF](https://testnet.xrpl.org/transactions/20321C999731A6B975793A5F7424F7EBC3DEDD0E68240A4C91263FA8CB4F4ACF) · [645ABA15…12DB](https://testnet.xrpl.org/transactions/645ABA15659B8DCAECD246D8197B66B55065A85AE361A22CFA3ABFB473B612DB) |
+| Hot wallet capped (excess returned) / topped up with approval + device signature | [57214F70…2D1B](https://testnet.xrpl.org/transactions/57214F7046FCA4532425B5BD331C922F0F0A28D79B6D23898AE4CA1B4C282D1B) · [D6DE8838…EFDD](https://testnet.xrpl.org/transactions/D6DE883884AE7F770D6D0583F7235E662F836B28E00E38C0053A342284A1EFDD) |
+
+More detail for judges and partners: [docs/submission.md](docs/submission.md). Notes on the Ledger integration (14 issues and workarounds): [docs/ledger-feedback.md](docs/ledger-feedback.md).
+
+---
+
+# Technical details
+
+The rest of this page is the full technical documentation. Inside the code the package is still called **AgentGuard** (`agentguard`), the project's working name.
 
 ## Screenshots
 
